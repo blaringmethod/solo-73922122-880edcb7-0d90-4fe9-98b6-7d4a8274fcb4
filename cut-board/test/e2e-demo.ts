@@ -34,7 +34,7 @@ let advice = adviseScales(state, board0, 0, 'V');
 console.log('\n[A 纵切] 可行区间:', advice.ranges.map((r) => `${r.from}-${r.to}`).join('，'));
 
 // 2) 锯偏演示：在可行区间外下锯（s=395 < 下限 400），系统按实切更新。
-console.log('\n登记锯偏实切 s=395（推荐区间 400-897 之外）');
+console.log('\n登记锯偏实切 s=395（推荐区间 400-1200 之外）');
 const drifted = applyCut(state, { boardId: board0, direction: 'V', s: 395 }).state;
 console.log('锯偏后余板:', drifted.boards.map((b) => `#${b.id} ${b.w}×${b.h}`).join('，'));
 const deadAdvice = adviseScales(drifted, drifted.boards[0].id, 0, 'V');

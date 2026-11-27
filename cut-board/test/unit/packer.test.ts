@@ -107,18 +107,20 @@ describe('computeScales 刻度计算', () => {
     expect(advice.ranges).toEqual([{ from: 200, to: 500 }]);
   });
 
-  it('两件同高横排：纵切刻度必须保证右侧还能放下第二件', () => {
+  it('两件同高横排：纵切刻度允许基准边一侧同板做出多件', () => {
     // 板 1000x100，缝 3；件1 200x100、件2 300x100。
-    // 左条 ≥200；右宽 = 1000-3-s ≥ 300 → s ≤ 697。
+    // 件1 必须由左侧（基准边）净料做出（s≥200）。
+    // 件2 可由右侧（宽 997-s≥300 → s≤697）或左侧宽条（s≥500，含锯缝 200+3+300）做出，
+    // 因此 200..1000 全部可行；旧实现漏掉 698..1000 并会误报锯偏。
     const state = createInitialState(3, 1000, 100, [
       { name: '1#', w: 200, h: 100 },
       { name: '2#', w: 300, h: 100 },
     ]);
     const advice = adviseScales(state, state.boards[0].id, 0, 'V');
-    expect(advice.ranges).toEqual([{ from: 200, to: 697 }]);
+    expect(advice.ranges).toEqual([{ from: 200, to: 1000 }]);
   });
 
-  it('锯缝越大可行刻度区间越窄', () => {
+  it('基准边一侧做多件时锯缝仍计入：修边任务无可行刻度', () => {
     const mk = (kerf: number) => {
       const s = createInitialState(kerf, 1000, 100, [
         { name: '1#', w: 200, h: 100 },
@@ -126,10 +128,45 @@ describe('computeScales 刻度计算', () => {
       ]);
       return adviseScales(s, s.boards[0].id, 0, 'V').ranges;
     };
-    expect(mk(3)).toEqual([{ from: 200, to: 697 }]);
-    expect(mk(10)).toEqual([{ from: 200, to: 690 }]);
-    // 缝 501：两件宽 200+300 + 501 = 1001 > 1000，无解。
+    // 缝 3、10：右侧能分担第二件时从 200 起即可；左侧同板做两件需 s≥503/510，但整段仍连续到板边。
+    expect(mk(3)).toEqual([{ from: 200, to: 1000 }]);
+    expect(mk(10)).toEqual([{ from: 200, to: 1000 }]);
+    // 缝 501：右侧净宽 = 499-s 恒小于件2 的 300（s≥200 时 ≤299），件2 只能由左侧同板承担，
+    // 而同板横排两件需 s ≥ 200+501+300 = 1001 > 板宽 1000 → 无解。
     expect(mk(501)).toEqual([]);
+  });
+
+  it('基准边侧同板多件与另一侧分担之间出现空档，区间分开显示', () => {
+    // 板 500x1000，缝 3；1# 100x200（横切，下侧基准边）、2# 400x500。
+    // 下板 500×s 必做 1#（s≥200）。2# 的两条出路：
+    //  - 上板 500×(997-s)：需 997-s≥500 → s≤497；
+    //  - 下板同板再做 2#：横切叠放需 s ≥ 200+3+500 = 703。
+    // 498..702 两条路都走不通，形成空档，区间必须分开。
+    const state = createInitialState(3, 500, 1000, [
+      { name: '1#', w: 100, h: 200 },
+      { name: '2#', w: 400, h: 500 },
+    ]);
+    const advice = adviseScales(state, state.boards[0].id, 0, 'H');
+    expect(advice.ranges).toEqual([
+      { from: 200, to: 497 },
+      { from: 703, to: 1000 },
+    ]);
+    // 空档内刻度不在推荐表，边界刻度在表内。
+    expect(advice.scales).not.toContain(500);
+    expect(advice.scales).not.toContain(702);
+    expect(advice.scales).toContain(497);
+    expect(advice.scales).toContain(703);
+  });
+
+  it('查刻度不改变余板、编号与流水', () => {
+    const state = createInitialState(3, 1000, 100, [
+      { name: '1#', w: 200, h: 100 },
+      { name: '2#', w: 300, h: 100 },
+    ]);
+    const before = structuredClone(state);
+    adviseScales(state, state.boards[0].id, 0, 'V');
+    adviseScales(state, state.boards[0].id, 1, 'H');
+    expect(state).toEqual(before);
   });
 
   it('没有可行刻度时返回空并明示', () => {
@@ -221,7 +258,8 @@ describe('实切登记与领板全流程', () => {
     expect(state.boards).toHaveLength(1);
     expect(state.boards[0]).toMatchObject({ w: 697, h: 200 });
 
-    // 从 697x200 横/纵修出 400x200：纵切 s=400，右 294 废条。
+    // 从 697x200 修出仅剩的 2#（400x200）：基准边侧需 ≥400，右侧净宽 697-3-s 非正即可，
+    // 单件任务刻度为 400..697（右侧留不留料都不影响，因为已无其余待领件）。
     const advice = adviseScales(state, state.boards[0].id, 1, 'V');
     expect(advice.ranges).toEqual([{ from: 400, to: 697 }]);
     const cut2 = applyCut(state, { boardId: state.boards[0].id, direction: 'V', s: 400 });
@@ -242,16 +280,22 @@ describe('实切登记与领板全流程', () => {
     expect(() => claimPart(state, state.boards[0].id, 0)).toThrow(/尺寸不符/);
   });
 
-  it('多板排料：横切后两块余板分别承担不同板件', () => {
-    // 600x600，缝 0；件 A 600x200、件 B 400x400。
-    // 横切 s=200 → 600x200（A）+ 600x400，再在 600x400 上修出 B。
+  it('多板排料：横切后基准边侧与另一侧分担不同板件，含空档', () => {
+    // 600x600，缝 0；件 A 600x200、件 B 400x400，横切选 A（下侧基准边）。
+    // 下板 600×s 必做 A（s≥200）。B 的两条出路：
+    //  - 上板 600×(600-s) 做 B：需 600-s≥400 → s≤200；
+    //  - 下板同板再做 B：横切叠放需 s≥200+400=600（缝 0）。
+    // 201..599 两条路都不通，故区间为 {200} 与 {600}，分开显示。
     const state = createInitialState(0, 600, 600, [
       { name: 'A', w: 600, h: 200 },
       { name: 'B', w: 400, h: 400 },
     ]);
     const adviceH = adviseScales(state, state.boards[0].id, 0, 'H');
-    // s 必须 ≥200（容 A），且 600x(600-s) 还能做 B（高 ≥400 → s ≤ 200），故只有 200。
-    expect(adviceH.ranges).toEqual([{ from: 200, to: 200 }]);
+    expect(adviceH.ranges).toEqual([
+      { from: 200, to: 200 },
+      { from: 600, to: 600 },
+    ]);
+    // 旧实现只承认 {200}，漏掉 {600}（A、B 同板由基准边一侧做出）。
     const cut = applyCut(state, { boardId: state.boards[0].id, direction: 'H', s: 200 });
     expect(isStillFeasible(cut.state)).toBe(true);
     const packer = buildPacker(cut.state);
@@ -261,6 +305,15 @@ describe('实切登记与领板全流程', () => {
         remainingMask(cut.state),
       ),
     ).toBe(true);
+
+    // s=600（缝 0 时上侧净高 = 600-0-600 = 0，不产生上板）：下板 600x600 同板做出 A、B。
+    const cut600 = applyCut(state, { boardId: state.boards[0].id, direction: 'H', s: 600 });
+    expect(cut600.state.boards).toHaveLength(1);
+    expect(cut600.state.boards[0]).toMatchObject({ w: 600, h: 600 });
+    expect(isStillFeasible(cut600.state)).toBe(true);
+    // 该 600x600 板确实能以贯穿切同时做出 A、B。
+    const packer600 = buildPacker(cut600.state);
+    expect(packer600.feasible({ w: 600, h: 600 }, remainingMask(cut600.state))).toBe(true);
   });
 });
 

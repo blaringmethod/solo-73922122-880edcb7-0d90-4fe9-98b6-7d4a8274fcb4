@@ -82,6 +82,15 @@ export const expect = (actual: unknown) => {
       toEqual(expected: unknown) {
         assert.ok(!deepEqual(actual, expected));
       },
+      toContain(item: unknown) {
+        assert.ok(!(actual as Array<unknown>).includes(item));
+      },
+      toBeTruthy() {
+        assert.ok(!actual);
+      },
+      toBeFalsy() {
+        assert.ok(actual);
+      },
     },
   });
 };

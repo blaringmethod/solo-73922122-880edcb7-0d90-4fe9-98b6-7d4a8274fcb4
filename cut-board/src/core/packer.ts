@@ -210,6 +210,58 @@ export class Packer {
     };
     return dfs(0, mask);
   }
+
+  /**
+   * 多块余板能否共同做出 remainingMask 这一组板件，且强制
+   * forcedMask 这组板件（非空）由 boards[forcedIdx] 承担。
+   *
+   * 用于刻度判定：所选板件必须从基准边一侧的净料做出，而其余待领件
+   * 可以分到切后两侧（基准边侧净料、另一侧余料）和手头其他余板，
+   * 每件只在 mask 中出现一次，天然满足“每件只分配一次”。
+   *
+   * 关键点：同一块板上 forcedMask 与后来分配给它的其余件会作为一个
+   * 整体一次性交给 feasible 判定（贯穿切排料，含锯缝），不会把已经
+   * 被强制件占掉的料重复计算。
+   */
+  feasibleWithForcedBoard(
+    boards: BoardSize[],
+    forcedIdx: number,
+    forcedMask: number,
+    remainingMask: number,
+  ): boolean {
+    if (forcedMask === 0 || (forcedMask & remainingMask) !== forcedMask) return false;
+    if (!this.feasible(boards[forcedIdx], forcedMask)) return false;
+    const rest = remainingMask ^ forcedMask;
+    if (rest === 0) return true;
+
+    const seen = new Set<string>();
+    const dfs = (boardIdx: number, remaining: number): boolean => {
+      if (remaining === 0) return true;
+      if (boardIdx === boards.length) return false;
+      const tag = `${boardIdx}|${remaining}`;
+      if (seen.has(tag)) return false;
+
+      const board = boards[boardIdx];
+      if (boardIdx === forcedIdx) {
+        // 强制板：把任意其余件子集与 forcedMask 合并后整体判定，保证同板料不重复占用。
+        for (let add = remaining; ; add = (add - 1) & remaining) {
+          const sub = forcedMask | add;
+          if (this.feasible(board, sub) && dfs(boardIdx + 1, remaining ^ add)) return true;
+          if (add === 0) break;
+        }
+      } else {
+        // 普通板：枚举分配给它的非空子集，或整块不参与。
+        for (let sub = remaining; sub > 0; sub = (sub - 1) & remaining) {
+          if (this.feasible(board, sub) && dfs(boardIdx + 1, remaining ^ sub)) return true;
+        }
+        if (dfs(boardIdx + 1, remaining)) return true;
+      }
+
+      seen.add(tag);
+      return false;
+    };
+    return dfs(0, rest);
+  }
 }
 
 export interface ScaleRange {
@@ -220,8 +272,15 @@ export interface ScaleRange {
 /**
  * 计算在某块板上，选定板件与切向时，全部可行整数刻度（基准边净尺寸 s）。
  *
- * 规则（木工用法）：基准边一侧的净条要能容下所选板件（方向固定），
- * 且下锯之后手头其余余板仍能做齐其余未领板件。
+ * 规则（木工用法）：
+ * 1. 所选板件必须从基准边一侧的净料做出（方向固定）；
+ * 2. 下锯后，其余待领件可分到切后两侧（基准边侧净料、另一侧余料）
+ *    以及手头其他余板，每件只分配一次；
+ * 3. 锯缝宽度独立计损，锯缝越过板边（修边）时只计实际留下的料：
+ *    另一侧净尺寸 = 板边长 − 锯缝 − s，非正即不产生余板；
+ * 4. s 取 0..板边长 的全部整数，逐一判定，连续刻度由 mergeRanges 合并显示。
+ *
+ * 刻度计算与实切登记（state.applyCut）采用同一条锯缝规则。
  */
 export function computeScales(
   packer: Packer,
@@ -233,31 +292,38 @@ export function computeScales(
 ): number[] {
   const partBit = 1 << partIndex;
   if (!(remainingMask & partBit)) return [];
-  const restMask = remainingMask ^ partBit;
   const otherBoards = allBoards.filter((b) => b !== board);
+  const part = packer.partList[partIndex];
   const scales: number[] = [];
 
   if (direction === 'V') {
-    // s = 基准边（左侧）净宽；右侧净宽 = w - kerf - s（可为负，即锯缝越过板边）。
-    const part = packer.partList[partIndex];
+    // s = 基准边（左侧）净宽；右侧净宽 = w - kerf - s（非正即锯缝越过板边，不留右板）。
     for (let s = 0; s <= board.w; s++) {
-      const rightW = board.w - packer.kerf - s;
       // 基准边一侧必须容得下所选板件（s=0 时净宽为 0，自然不满足）。
       if (s < part.w || board.h < part.h) continue;
-      const rightBoard = rightW > 0 ? { w: rightW, h: board.h } : null;
-      const boardsForRest = [...otherBoards, ...(rightBoard ? [rightBoard] : [])];
-      if (!packer.feasibleAcrossBoards(boardsForRest, restMask)) continue;
+      const keptBoard: BoardSize = { w: s, h: board.h };
+      const rightW = board.w - packer.kerf - s;
+      const boardsAfterCut: BoardSize[] = [
+        keptBoard,
+        ...(rightW > 0 ? [{ w: rightW, h: board.h }] : []),
+        ...otherBoards,
+      ];
+      // 所选板件强制由基准边侧净料承担；其余板件在切后两侧与其他余板间分配。
+      if (!packer.feasibleWithForcedBoard(boardsAfterCut, 0, partBit, remainingMask)) continue;
       scales.push(s);
     }
   } else {
-    // s = 基准边（下侧）净高；上侧净高 = h - kerf - s。
-    const part = packer.partList[partIndex];
+    // s = 基准边（下侧）净高；上侧净高 = h - kerf - s（非正即不留上板）。
     for (let s = 0; s <= board.h; s++) {
-      const topH = board.h - packer.kerf - s;
       if (s < part.h || board.w < part.w) continue;
-      const topBoard = topH > 0 ? { w: board.w, h: topH } : null;
-      const boardsForRest = [...otherBoards, ...(topBoard ? [topBoard] : [])];
-      if (!packer.feasibleAcrossBoards(boardsForRest, restMask)) continue;
+      const keptBoard: BoardSize = { w: board.w, h: s };
+      const topH = board.h - packer.kerf - s;
+      const boardsAfterCut: BoardSize[] = [
+        keptBoard,
+        ...(topH > 0 ? [{ w: board.w, h: topH }] : []),
+        ...otherBoards,
+      ];
+      if (!packer.feasibleWithForcedBoard(boardsAfterCut, 0, partBit, remainingMask)) continue;
       scales.push(s);
     }
   }

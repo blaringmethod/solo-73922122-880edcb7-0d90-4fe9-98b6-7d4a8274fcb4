@@ -90,27 +90,37 @@ function refOneBoard(board: B, parts: P[], mask: number, kerf: number, memo: Map
   return false;
 }
 
-/** 参考刻度：直接按题意枚举 s。 */
+/**
+ * 参考刻度：直接按题意枚举 s。
+ * 所选板件必须由基准边一侧净料（kept）做出；其余待领件可在切后两侧
+ * （kept 与 far）及其他余板间分配，每件只出现一次。
+ */
 function refScales(boards: B[], parts: P[], partIndex: number, mask: number, kerf: number, dir: 'V' | 'H'): number[] {
   const board = boards[0];
   const others = boards.slice(1);
   const bit = 1 << partIndex;
-  const rest = mask ^ bit;
   const out: number[] = [];
   const limit = dir === 'V' ? board.w : board.h;
   for (let s = 0; s <= limit; s++) {
-    let keptOk: boolean;
-    let nextBoards: B[];
+    let kept: B;
+    let far: B | null;
     if (dir === 'V') {
-      keptOk = s >= parts[partIndex].w && board.h >= parts[partIndex].h;
+      if (s < parts[partIndex].w || board.h < parts[partIndex].h) continue;
+      kept = { w: s, h: board.h };
       const rw = board.w - kerf - s;
-      nextBoards = rw > 0 ? [...others, { w: rw, h: board.h }] : [...others];
+      far = rw > 0 ? { w: rw, h: board.h } : null;
     } else {
-      keptOk = s >= parts[partIndex].h && board.w >= parts[partIndex].w;
+      if (s < parts[partIndex].h || board.w < parts[partIndex].w) continue;
+      kept = { w: board.w, h: s };
       const th = board.h - kerf - s;
-      nextBoards = th > 0 ? [...others, { w: board.w, h: th }] : [...others];
+      far = th > 0 ? { w: board.w, h: th } : null;
     }
-    if (keptOk && refFeasible(nextBoards, parts, rest, kerf)) out.push(s);
+    // 基准边侧净料必须做得出所选板件。
+    if (!refOneBoard(kept, parts, bit, kerf, new Map())) continue;
+    const afterBoards = far ? [kept, far, ...others] : [kept, ...others];
+    const rest = mask ^ bit;
+    // 其余板件在切后两侧与其他余板间逐板分配（允许基准边侧再承担其余件）。
+    if (refFeasible(afterBoards, parts, rest, kerf)) out.push(s);
   }
   return out;
 }
@@ -164,6 +174,20 @@ for (let round = 0; round < 400; round++) {
       const rebuilt = ranges.flatMap((r) => Array.from({ length: r.to - r.from + 1 }, (_, k) => r.from + k));
       if (JSON.stringify(rebuilt) !== JSON.stringify(gotScales)) {
         console.error('区间合并不可逆', { gotScales, ranges });
+        process.exit(1);
+      }
+    }
+  }
+
+  // 4) 多块余板时的刻度：另一块余板可分担其余待领件（含基准边侧再承担其余件）。
+  const extra: B = { w: rnd(10), h: rnd(10) };
+  const twoBoards: B[] = [board, extra];
+  for (let pi = 0; pi < n; pi++) {
+    for (const dir of ['V', 'H'] as const) {
+      const gotScales = computeScales(packer, board, twoBoards, pi, mask, dir);
+      const wantScales = refScales(twoBoards, parts, pi, mask, kerf, dir);
+      if (JSON.stringify(gotScales) !== JSON.stringify(wantScales)) {
+        console.error('多板刻度不一致', { twoBoards, parts, kerf, pi, dir, gotScales, wantScales });
         process.exit(1);
       }
     }

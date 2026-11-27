@@ -55,19 +55,31 @@ describe('网页交互（jsdom 挂载真实构建产物）', () => {
     assert.ok(document.body.textContent?.includes('选板号与切向'));
   });
 
-  it('默认纵切任务显示可行刻度区间 400–897', () => {
+  it('默认纵切任务显示可行刻度区间 400–1200（基准边侧可同板做多件）', () => {
     const text = document.body.textContent!;
     assert.ok(text.includes('可行整数刻度'));
-    assert.ok(text.includes('400') && text.includes('897'), text);
+    assert.ok(text.includes('400') && text.includes('1200'), text);
   });
 
-  it('切换到横切后刻度随切向变为 300–397', async () => {
+  it('切换到横切后刻度随切向变为 300–600', async () => {
     clickReact(win, radio('横切'));
     await flush();
     const text = document.body.textContent!;
-    assert.ok(text.includes('300') && text.includes('397'), text);
+    assert.ok(text.includes('300') && text.includes('600'), text);
     // 切回纵切供后续步骤。
     clickReact(win, radio('纵切'));
+    await flush();
+  });
+
+  it('漏报修复：原漏掉的刻度（如 900）现在在推荐表内，填入不再误报锯偏', async () => {
+    // 旧实现纵切只推荐到 897；900 实际可行（2# 可由基准边侧宽条同板做出）。
+    const textBefore = document.body.textContent!;
+    assert.ok(textBefore.includes('1200'), '推荐区间应延伸到板边 1200');
+    setReactInput(win, cutInput(), '900');
+    await flush();
+    assert.ok(!document.body.textContent?.includes('疑似锯偏'), '900 是有效刻度，不应误报锯偏');
+    // 清空输入，避免影响后续用例。
+    setReactInput(win, cutInput(), '');
     await flush();
   });
 

@@ -12,6 +12,7 @@
     "test:dom": "npm run build && node --test --import tsx \"test/dom.test.ts\"",
     "test:all": "npm run typecheck && npm test && npm run test:dom",
     "demo": "tsx test/e2e-demo.ts",
+    "demo:web": "npm run build && tsx test/web-demo.ts",
     "crosscheck": "tsx test/crosscheck.ts"
   },
   "dependencies": {
